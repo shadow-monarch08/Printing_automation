@@ -35,12 +35,15 @@ export async function requireValidSession(req: Request, _res: Response, next: Ne
   }
 
   const key = REDIS_KEYS.session(sessionId);
-  const cachedSession = await redisConnection.get(key);
-
-  if (cachedSession) {
-    await redisConnection.expire(key, REDIS_TTLS.SESSION);
-    (req as any).session = { id: sessionId };
-    return next();
+  if (redisConnection.status === 'ready') {
+    try {
+      const cachedSession = await redisConnection.get(key);
+      if (cachedSession) {
+        await redisConnection.expire(key, REDIS_TTLS.SESSION);
+        (req as any).session = { id: sessionId };
+        return next();
+      }
+    } catch {}
   }
 
   const session = db.prepare("SELECT session_id FROM kiosk_sessions WHERE session_id = ?").get(sessionId);
@@ -48,7 +51,11 @@ export async function requireValidSession(req: Request, _res: Response, next: Ne
     throw new UnauthorizedError("SESSION_INVALID", "Unauthorized: Invalid or expired session ID.");
   }
 
-  await redisConnection.setex(key, REDIS_TTLS.SESSION, JSON.stringify({ active: true }));
+  if (redisConnection.status === 'ready') {
+    try {
+      await redisConnection.setex(key, REDIS_TTLS.SESSION, JSON.stringify({ active: true }));
+    } catch {}
+  }
   (req as any).session = { id: sessionId };
 
   next();

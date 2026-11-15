@@ -14,6 +14,7 @@ import fleetRoutes from "./app/routes/fleet.routes";
 import sessionRoutes from "./app/routes/session.routes";
 import analyticsRoutes from "./app/routes/analytics.routes";
 import onboardingRoutes from "./app/routes/onboarding.routes";
+import paymentRoutes from "./app/routes/payment.routes";
 import { requireLoopbackOnly } from "./app/middlewares/onboarding.middleware";
 import { globalErrorHandler } from "./app/middlewares/errorHandler.middleware";
 
@@ -60,6 +61,9 @@ app.use(express.static(CUSTOMER_PATH));
 app.use("/setup", onboardingRoutes);
 app.use("/printers", printerRoutes);
 app.use("/print", printRoutes);
+app.use("/api/print", printRoutes);
+app.use("/payments", paymentRoutes);
+app.use("/api/payments", paymentRoutes);
 app.use("/jobs", jobsRoutes);
 app.use("/config", configRoutes);
 app.use("/auth", authRoutes);

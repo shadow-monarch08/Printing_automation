@@ -37,6 +37,11 @@ CREATE TABLE IF NOT EXISTS system_config (
   last_error_message TEXT,
   last_failed_at TEXT,
   failed_step_number INTEGER,
+  payment_mode TEXT NOT NULL DEFAULT 'COUNTER_ASSISTED',
+  platform_commission_percent REAL DEFAULT 2.0,
+  platform_commission_max_cap INTEGER DEFAULT 300,
+  shop_upi_vpa TEXT,
+  shop_upi_name TEXT,
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -74,6 +79,7 @@ CREATE TABLE IF NOT EXISTS print_jobs (
   id TEXT PRIMARY KEY,
   session_id TEXT NOT NULL,
   filename TEXT NOT NULL,
+  file_path TEXT,
   pages INTEGER NOT NULL DEFAULT 1,
   copies INTEGER NOT NULL DEFAULT 1,
   color_mode TEXT NOT NULL DEFAULT 'grayscale',
@@ -91,14 +97,21 @@ CREATE TABLE IF NOT EXISTS print_jobs (
 CREATE TABLE IF NOT EXISTS payments (
   id TEXT PRIMARY KEY,
   print_job_id TEXT NOT NULL,
+  order_id TEXT NOT NULL,
+  token_number INTEGER,
   amount INTEGER NOT NULL,
   currency TEXT NOT NULL DEFAULT 'INR',
   status TEXT NOT NULL DEFAULT 'initiated',
-  gateway TEXT,
+  payment_method TEXT,
+  gateway TEXT NOT NULL DEFAULT 'mock',
   gateway_reference_id TEXT,
+  platform_commission INTEGER DEFAULT 0,
+  refund_otp TEXT,
+  refund_status TEXT DEFAULT 'NONE',
+  claim_expires_at TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-  FOREIGN KEY (print_job_id) REFERENCES print_jobs(id)
+  FOREIGN KEY (print_job_id) REFERENCES print_jobs(id) ON DELETE RESTRICT
 );
 
 CREATE INDEX IF NOT EXISTS idx_print_jobs_status ON print_jobs(status);
@@ -149,6 +162,49 @@ try {
 } catch (e) {
   // Column already exists
 }
+
+// Print Jobs Table Migrations
+try { db.exec(`ALTER TABLE print_jobs ADD COLUMN file_path TEXT`); } catch {}
+
+// System Config Payment Columns Migrations
+try { db.exec(`ALTER TABLE system_config ADD COLUMN payment_mode TEXT NOT NULL DEFAULT 'COUNTER_ASSISTED'`); } catch {}
+try { db.exec(`ALTER TABLE system_config ADD COLUMN platform_commission_percent REAL DEFAULT 2.0`); } catch {}
+try { db.exec(`ALTER TABLE system_config ADD COLUMN platform_commission_max_cap INTEGER DEFAULT 300`); } catch {}
+try { db.exec(`ALTER TABLE system_config ADD COLUMN shop_upi_vpa TEXT`); } catch {}
+try { db.exec(`ALTER TABLE system_config ADD COLUMN shop_upi_name TEXT`); } catch {}
+
+// Payments Table Columns Migrations
+try { db.exec(`ALTER TABLE payments ADD COLUMN order_id TEXT`); } catch {}
+try { db.exec(`ALTER TABLE payments ADD COLUMN token_number INTEGER`); } catch {}
+try { db.exec(`ALTER TABLE payments ADD COLUMN payment_method TEXT`); } catch {}
+try { db.exec(`ALTER TABLE payments ADD COLUMN gateway TEXT NOT NULL DEFAULT 'mock'`); } catch {}
+try { db.exec(`ALTER TABLE payments ADD COLUMN platform_commission INTEGER DEFAULT 0`); } catch {}
+try { db.exec(`ALTER TABLE payments ADD COLUMN refund_otp TEXT`); } catch {}
+try { db.exec(`ALTER TABLE payments ADD COLUMN refund_status TEXT DEFAULT 'NONE'`); } catch {}
+try { db.exec(`ALTER TABLE payments ADD COLUMN claim_expires_at TEXT`); } catch {}
+
+// Ensure indexes on payments
+try { db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_gateway_ref ON payments(gateway_reference_id)`); } catch {}
+try { db.exec(`CREATE INDEX IF NOT EXISTS idx_payments_order_id ON payments(order_id)`); } catch {}
+try { db.exec(`CREATE INDEX IF NOT EXISTS idx_payments_print_job ON payments(print_job_id)`); } catch {}
+
+// Offline Escrow Pending Actions Table (ensures resilience against Central Server disconnections)
+try {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS escrow_pending_actions (
+      id TEXT PRIMARY KEY,
+      action TEXT NOT NULL,
+      order_id TEXT NOT NULL,
+      payment_id TEXT,
+      amount_in_paise INTEGER,
+      delay_ms INTEGER,
+      reason TEXT,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_escrow_pending_order ON escrow_pending_actions(order_id);
+  `);
+} catch {}
 
 // Backfill existing onboarded configurations
 try {

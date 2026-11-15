@@ -17,6 +17,11 @@ export function getSystemConfig() {
     lastErrorMessage: globalSystemConfig.last_error_message || null,
     lastFailedAt: globalSystemConfig.last_failed_at || null,
     failedStepNumber: globalSystemConfig.failed_step_number || null,
+    paymentMode: (globalSystemConfig.payment_mode as 'COUNTER_ASSISTED' | 'GATEWAY_AUTONOMOUS') || 'COUNTER_ASSISTED',
+    platformCommissionPercent: globalSystemConfig.platform_commission_percent !== undefined ? globalSystemConfig.platform_commission_percent : 2.0,
+    platformCommissionMaxCap: globalSystemConfig.platform_commission_max_cap !== undefined ? globalSystemConfig.platform_commission_max_cap : 300,
+    shopUpiVpa: globalSystemConfig.shop_upi_vpa || null,
+    shopUpiName: globalSystemConfig.shop_upi_name || null,
     updatedAt: globalSystemConfig.updated_at
   };
 }
@@ -35,6 +40,11 @@ export function updateSystemConfig(data: {
   lastErrorMessage?: string | null;
   lastFailedAt?: string | null;
   failedStepNumber?: number | null;
+  paymentMode?: 'COUNTER_ASSISTED' | 'GATEWAY_AUTONOMOUS';
+  platformCommissionPercent?: number;
+  platformCommissionMaxCap?: number;
+  shopUpiVpa?: string | null;
+  shopUpiName?: string | null;
 }) {
   const current = getSystemConfig() || {
     isOnboarded: false,
@@ -49,7 +59,12 @@ export function updateSystemConfig(data: {
     lastErrorCode: null,
     lastErrorMessage: null,
     lastFailedAt: null,
-    failedStepNumber: null
+    failedStepNumber: null,
+    paymentMode: 'COUNTER_ASSISTED',
+    platformCommissionPercent: 2.0,
+    platformCommissionMaxCap: 300,
+    shopUpiVpa: null,
+    shopUpiName: null
   };
 
   const isOnboarded = data.isOnboarded !== undefined ? data.isOnboarded : current.isOnboarded;
@@ -65,15 +80,21 @@ export function updateSystemConfig(data: {
   const lastErrorMessage = data.lastErrorMessage !== undefined ? data.lastErrorMessage : current.lastErrorMessage;
   const lastFailedAt = data.lastFailedAt !== undefined ? data.lastFailedAt : current.lastFailedAt;
   const failedStepNumber = data.failedStepNumber !== undefined ? data.failedStepNumber : current.failedStepNumber;
+  const paymentMode = data.paymentMode !== undefined ? data.paymentMode : current.paymentMode;
+  const platformCommissionPercent = data.platformCommissionPercent !== undefined ? data.platformCommissionPercent : current.platformCommissionPercent;
+  const platformCommissionMaxCap = data.platformCommissionMaxCap !== undefined ? data.platformCommissionMaxCap : current.platformCommissionMaxCap;
+  const shopUpiVpa = data.shopUpiVpa !== undefined ? data.shopUpiVpa : current.shopUpiVpa;
+  const shopUpiName = data.shopUpiName !== undefined ? data.shopUpiName : current.shopUpiName;
 
   const stmt = db.prepare(`
     INSERT INTO system_config (
       id, is_onboarded, cloudflare_url, shop_name, admin_pin_hash,
       provisioning_state, nms_device_id, nms_device_secret, local_access_url,
       onboarding_stage, last_error_code, last_error_message, last_failed_at, failed_step_number,
+      payment_mode, platform_commission_percent, platform_commission_max_cap, shop_upi_vpa, shop_upi_name,
       updated_at
     )
-    VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+    VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
     ON CONFLICT(id) DO UPDATE SET
       is_onboarded = excluded.is_onboarded,
       cloudflare_url = excluded.cloudflare_url,
@@ -88,6 +109,11 @@ export function updateSystemConfig(data: {
       last_error_message = excluded.last_error_message,
       last_failed_at = excluded.last_failed_at,
       failed_step_number = excluded.failed_step_number,
+      payment_mode = excluded.payment_mode,
+      platform_commission_percent = excluded.platform_commission_percent,
+      platform_commission_max_cap = excluded.platform_commission_max_cap,
+      shop_upi_vpa = excluded.shop_upi_vpa,
+      shop_upi_name = excluded.shop_upi_name,
       updated_at = excluded.updated_at
   `);
 
@@ -104,7 +130,12 @@ export function updateSystemConfig(data: {
     lastErrorCode,
     lastErrorMessage,
     lastFailedAt,
-    failedStepNumber
+    failedStepNumber,
+    paymentMode,
+    platformCommissionPercent,
+    platformCommissionMaxCap,
+    shopUpiVpa,
+    shopUpiName
   );
 
   const newRow = db.prepare(`SELECT * FROM system_config WHERE id = 1`).get() as SystemConfigRow | undefined;

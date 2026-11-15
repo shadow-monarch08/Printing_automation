@@ -31,6 +31,12 @@ export const REDIS_KEYS = {
   wifiConnectionStatus: "wifi:connection:status",
   networkRecoveryState: "network:recovery:state",
   onboardingMode: "onboarding:mode",
+  paymentTokenCounter: "payment:token:cyclic",
+  stagedJob: (jobId: string) => `staged:job:${jobId}`,
+  stagedPayment: (orderId: string) => `staged:payment:${orderId}`,
+  refundOtp: (id: string) => `refund:otp:${id}`,
+  refundStrikes: (id: string) => `refund:strikes:${id}`,
+  refundLockout: (id: string) => `refund:locked:${id}`,
 } as const;
 
 export const REDIS_TTLS = {
@@ -38,5 +44,8 @@ export const REDIS_TTLS = {
   SESSION: 43200,       // 12 hours in seconds
   WIFI_STATUS: 300,      // 5 minutes provisioning status TTL
   NETWORK_RECOVERY: 3600,  // 1 hour network recovery state TTL
+  REFUND_CLAIM: 600,     // 10 minutes escrow claim TTL
+  REFUND_LOCKOUT: 900,   // 15 minutes lockout TTL (3-strikes defense)
+  STAGED_JOB: 3600,      // 1 hour staged job TTL
 } as const;
 

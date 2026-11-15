@@ -1,5 +1,6 @@
 import { Request, Response } from "express";
 import * as pricingService from "../services/pricing.service";
+import * as paymentService from "../services/payment.service";
 import { insertJob, upsertSession } from "../services/printJob.db.service";
 import { printMasterQueue } from "../../infrastructure/printMaster.queue";
 import { systemCommands } from "../../commands/system.commands";
@@ -10,6 +11,63 @@ import fs from "fs";
 import { v4 as uuidv4 } from "uuid";
 import { eventBus } from "../utils/eventBus";
 import { ValidationError } from "../utils/errors";
+
+export async function createOrder(req: Request, res: Response) {
+  if (!req.file) {
+    throw new ValidationError("VALIDATION_FILE_REQUIRED", "No file uploaded.");
+  }
+
+  const sessionId =
+    (req as any).session?.id ||
+    req.body.sessionId ||
+    (req.headers["x-session-id"] as string) ||
+    "anonymous";
+
+  if (sessionId && sessionId !== "anonymous") {
+    try {
+      upsertSession(sessionId, req.headers["user-agent"] as string, req.ip);
+      if (redisConnection.status === 'ready') {
+        const key = REDIS_KEYS.session(sessionId);
+        await redisConnection.setex(key, REDIS_TTLS.SESSION, JSON.stringify({ active: true }));
+      }
+    } catch (e) {
+      // Non-blocking
+    }
+  }
+
+  const copies = parseInt(req.body.copies || "1", 10);
+  const colorMode = req.body.colorMode || "grayscale";
+  const duplex = req.body.duplex || "single";
+  const orientation = req.body.orientation || "portrait";
+  const owner = req.body.owner || "Guest";
+  const targetPrinter = req.body.printer || req.body.targetPrinter || undefined;
+
+  try {
+    const orderData = await paymentService.createPaymentOrder({
+      file: req.file,
+      copies,
+      colorMode: colorMode as any,
+      duplex: duplex as any,
+      orientation: orientation as any,
+      owner,
+      sessionId,
+      targetPrinter,
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: "Payment order staged successfully",
+      ...orderData,
+    });
+  } catch (err) {
+    if (req.file?.path && fs.existsSync(req.file.path)) {
+      try {
+        fs.unlinkSync(req.file.path);
+      } catch {}
+    }
+    throw err;
+  }
+}
 
 export async function printFile(req: Request, res: Response) {
   if (!req.file) {
@@ -30,8 +88,10 @@ export async function printFile(req: Request, res: Response) {
   if (sessionId) {
     try {
       upsertSession(sessionId, req.headers["user-agent"] as string, req.ip);
-      const key = REDIS_KEYS.session(sessionId);
-      await redisConnection.setex(key, REDIS_TTLS.SESSION, JSON.stringify({ active: true }));
+      if (redisConnection.status === 'ready') {
+        const key = REDIS_KEYS.session(sessionId);
+        await redisConnection.setex(key, REDIS_TTLS.SESSION, JSON.stringify({ active: true }));
+      }
     } catch (e) {
       // Non-blocking session cache
     }

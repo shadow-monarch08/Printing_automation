@@ -39,13 +39,21 @@ export class EventBus extends EventEmitter {
     // Allow high number of listeners for active event multiplexing
     this.setMaxListeners(100);
 
-    redisSubscriber.subscribe(this.channel, (err) => {
-      if (err) {
-        console.error("[EventBus] Failed to subscribe to Redis channel:", err);
-      } else {
-        console.log(`[EventBus] Subscribed to Redis channel '${this.channel}'`);
-      }
-    });
+    if (redisSubscriber.status === "ready") {
+      redisSubscriber.subscribe(this.channel, (err) => {
+        if (err) {
+          console.error("[EventBus] Failed to subscribe to Redis channel:", err);
+        } else {
+          console.log(`[EventBus] Subscribed to Redis channel '${this.channel}'`);
+        }
+      });
+    } else {
+      redisSubscriber.once("ready", () => {
+        redisSubscriber.subscribe(this.channel, (err) => {
+          if (!err) console.log(`[EventBus] Subscribed to Redis channel '${this.channel}'`);
+        });
+      });
+    }
 
     redisSubscriber.on("message", (channel, message) => {
       if (channel === this.channel) {
@@ -106,9 +114,11 @@ export class EventBus extends EventEmitter {
       timestamp: Date.now(),
     });
 
-    redisPublisher.publish(this.channel, payload).catch((err) => {
-      console.error("[EventBus] Failed to publish event to Redis:", err);
-    });
+    if (redisPublisher.status === "ready") {
+      redisPublisher.publish(this.channel, payload).catch((err) => {
+        console.error("[EventBus] Failed to publish event to Redis:", err);
+      });
+    }
 
     this.dispatchLocal(String(eventName), data);
     return true;

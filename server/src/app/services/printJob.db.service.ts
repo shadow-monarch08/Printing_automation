@@ -4,26 +4,30 @@ export function insertJob(job: {
   id: string;
   sessionId: string;
   filename: string;
+  filePath?: string;
   pages: number;
   copies: number;
   colorMode: string;
   duplex: string;
   cost: number;
+  status?: string;
   submittedAt: string;
 }): void {
   const stmt = db.prepare(`
-    INSERT INTO print_jobs (id, session_id, filename, pages, copies, color_mode, duplex, cost, status, submitted_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)
+    INSERT INTO print_jobs (id, session_id, filename, file_path, pages, copies, color_mode, duplex, cost, status, submitted_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   stmt.run(
     job.id,
     job.sessionId,
     job.filename,
+    job.filePath || null,
     job.pages,
     job.copies,
     job.colorMode,
     job.duplex,
     job.cost,
+    job.status || 'queued',
     job.submittedAt
   );
 }

@@ -9,6 +9,7 @@ import { startRecoveryMonitoring } from "./app/services/networkRecovery.service"
 import { ensureHotspotProfile } from "./app/services/hotspot.service";
 import { hydrateSystem } from "./infrastructure/boot";
 import { startCloudSync } from "./app/services/cloudSync.service";
+import { centralClientService } from "./app/services/centralClient.service";
 
 const PORT = parseInt(process.env.PORT || "3000", 10);
 
@@ -53,6 +54,9 @@ async function startServer() {
 
     // Launch Central NMS CloudSync Daemon (Channel 1 Telemetry, Channel 2 Alerts, Channel 3 EOD Audit)
     startCloudSync();
+
+    // Launch Outbound WebSocket Stream to Central Platform Server (Module 2)
+    centralClientService.start();
   });
 }
 

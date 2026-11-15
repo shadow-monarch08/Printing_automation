@@ -19,6 +19,11 @@ export interface SystemConfigRow {
   last_error_message?: string | null;
   last_failed_at?: string | null;
   failed_step_number?: number | null;
+  payment_mode?: string;
+  platform_commission_percent?: number;
+  platform_commission_max_cap?: number;
+  shop_upi_vpa?: string | null;
+  shop_upi_name?: string | null;
   updated_at: string;
 }
 

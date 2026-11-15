@@ -180,10 +180,26 @@ printMasterWorker.on("failed", async (job, err) => {
   if (job) {
     const maxAttempts = job.opts?.attempts || 3;
     const isTerminal = job.attemptsMade >= maxAttempts || (err?.message && err.message.toLowerCase().includes("bad document"));
-    if (isTerminal && job.data.filePath) {
-      const fs = require('fs');
-      if (fs.existsSync(job.data.filePath)) {
-        try { fs.unlinkSync(job.data.filePath); } catch(e) { console.error('Cleanup error:', e); }
+    if (isTerminal) {
+      // Trigger Time-Buffered Escrow & 4-Digit Counter Refund Handshake
+      let escrowScheduled = false;
+      try {
+        const { refundEscrowService } = require("../app/services/refundEscrow.service");
+        const escrowRes = await refundEscrowService.handleTerminalJobFailure(job.data.id, err?.message);
+        if (escrowRes) {
+          escrowScheduled = true;
+          console.log(`[Worker] Preserving document file for 10-minute escrow claim period on job ${job.data.id}`);
+        }
+      } catch (escrowErr) {
+        console.error("[Worker] Failed to trigger terminal escrow refund hook:", escrowErr);
+      }
+
+      // If no escrow claim is pending (e.g. non-paid job), disinfect and shred file immediately
+      if (!escrowScheduled && job.data.filePath) {
+        const fs = require('fs');
+        if (fs.existsSync(job.data.filePath)) {
+          try { fs.unlinkSync(job.data.filePath); } catch(e) { console.error('Cleanup error:', e); }
+        }
       }
     }
   }

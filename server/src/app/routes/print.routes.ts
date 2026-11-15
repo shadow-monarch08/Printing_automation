@@ -13,6 +13,7 @@ const upload = multer({
 const router = Router();
 
 router.post("/", asyncHandler(requireValidSession), upload.single("file"), asyncHandler(printController.printFile));
+router.post("/create-order", upload.single("file"), asyncHandler(printController.createOrder));
 router.post("/quote", asyncHandler(requireValidSession), asyncHandler(printController.calculateQuote));
 
 export default router;
