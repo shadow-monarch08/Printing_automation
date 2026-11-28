@@ -41,6 +41,7 @@ export async function createOrder(req: Request, res: Response) {
   const orientation = req.body.orientation || "portrait";
   const owner = req.body.owner || "Guest";
   const targetPrinter = req.body.printer || req.body.targetPrinter || undefined;
+  const returnOrigin = typeof req.body.returnOrigin === "string" ? req.body.returnOrigin.trim() : undefined;
 
   try {
     const orderData = await paymentService.createPaymentOrder({
@@ -52,6 +53,7 @@ export async function createOrder(req: Request, res: Response) {
       owner,
       sessionId,
       targetPrinter,
+      returnOrigin,
     });
 
     return res.status(201).json({

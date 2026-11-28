@@ -43,6 +43,9 @@ export interface OrderCreatePayload {
   paymentId?: string;
   orderId: string;
   checkoutUrl: string;
+  paymentSessionId?: string | null;
+  gateway?: string;
+  gatewayEnv?: 'sandbox' | 'production';
   amount: number;
   currency: string;
   tokenNumber?: number | null;

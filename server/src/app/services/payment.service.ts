@@ -185,6 +185,7 @@ export interface CreateOrderParams {
   targetPrinter?: string;
   sessionId?: string | null;
   owner?: string;
+  returnOrigin?: string;
 }
 
 /**
@@ -242,9 +243,12 @@ export async function createPaymentOrder(params: CreateOrderParams): Promise<Ord
     submittedAt: new Date().toISOString(),
   };
 
-  // 6. Contact Central Server to register order and get checkout URL
+  // 6. Contact Central Server to register order and get checkout URL / session token
   let orderId = `ord_${uuidv4().replace(/-/g, '').slice(0, 16)}`;
   let checkoutUrl = `http://127.0.0.1:5001/checkout/${orderId}`;
+  let paymentSessionId: string | null = null;
+  let gateway = 'mock';
+  let gatewayEnv: 'sandbox' | 'production' = 'sandbox';
   let commission = 0;
 
   const centralBaseUrl = process.env.CENTRAL_SERVER_HTTP_URL || process.env.CENTRAL_SERVER_URL || 'http://127.0.0.1:4000';
@@ -262,6 +266,7 @@ export async function createPaymentOrder(params: CreateOrderParams): Promise<Ord
         amountInPaise: cost,
         jobId,
         currency: 'INR',
+        ...(params.returnOrigin ? { returnOrigin: params.returnOrigin } : {}),
         notes: {
           sessionId,
           tokenNumber,
@@ -276,6 +281,9 @@ export async function createPaymentOrder(params: CreateOrderParams): Promise<Ord
       const centralData = (await centralRes.json()) as any;
       if (centralData.orderId) orderId = centralData.orderId;
       if (centralData.checkoutUrl) checkoutUrl = centralData.checkoutUrl;
+      if (centralData.paymentSessionId) paymentSessionId = centralData.paymentSessionId;
+      if (centralData.gateway) gateway = centralData.gateway;
+      if (centralData.gatewayEnv) gatewayEnv = centralData.gatewayEnv;
       if (centralData.commission !== undefined) commission = centralData.commission;
     }
   } catch (err: any) {
@@ -335,6 +343,9 @@ export async function createPaymentOrder(params: CreateOrderParams): Promise<Ord
     paymentId,
     orderId,
     checkoutUrl,
+    paymentSessionId,
+    gateway,
+    gatewayEnv,
     amount: cost,
     currency: 'INR',
     tokenNumber,

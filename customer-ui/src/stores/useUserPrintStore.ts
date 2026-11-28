@@ -55,8 +55,17 @@ interface UserPrintState {
   setFile: (file: File) => Promise<void>;
   updateConfig: (partial: Partial<Pick<UserPrintState, 'copies' | 'colorMode' | 'duplex' | 'orientation'>>) => void;
   generateQuote: () => Promise<void>;
-  submitJob: () => Promise<void>;
-  pollPaymentStatus: () => Promise<void>;
+  submitJob: () => Promise<{
+    jobId: string;
+    orderId: string;
+    paymentSessionId: string | null;
+    checkoutUrl: string;
+    gateway: string;
+    gatewayEnv: 'sandbox' | 'production';
+  } | null>;
+  pollPaymentStatus: () => Promise<'awaiting_payment' | 'captured' | 'failed' | null>;
+  handleGatewayReturn: (returnedOrderId: string) => Promise<void>;
+  setPaymentError: (error: string | null) => void;
   cancelPendingPayment: () => void;
   goToStep: (step: 1 | 2 | 3 | 4) => void;
   reset: () => void;
@@ -239,20 +248,28 @@ export const useUserPrintStore = create<UserPrintState>()(
             paymentMode: result.mode,
             paymentError: null,
             jobsAhead: 0,
-            // Stay on Step 3 so customer completes Payment Gateway Checkout before tracking print
             currentStep: 3,
             jobs: [newJobPayload as any, ...s.jobs.filter((j) => j.id !== jobId)],
           }));
+
+          return {
+            jobId,
+            orderId: result.orderId,
+            paymentSessionId: result.paymentSessionId ?? null,
+            checkoutUrl: result.checkoutUrl,
+            gateway: result.gateway || 'mock',
+            gatewayEnv: result.gatewayEnv || 'sandbox',
+          };
         } catch (e) {
           console.error('Failed to stage payment order:', e);
+          return null;
         }
       },
 
       pollPaymentStatus: async () => {
         const state = get();
-        if (state.jobStatus !== 'awaiting_payment') return;
         const lookupId = state.orderId || state.paymentId;
-        if (!lookupId) return;
+        if (!lookupId) return null;
 
         try {
           const res = await api.fetchPaymentStatus(lookupId);
@@ -260,17 +277,23 @@ export const useUserPrintStore = create<UserPrintState>()(
 
           if (status === 'captured') {
             set((s) => ({
+              jobId: res.payment.print_job_id || s.jobId,
               jobStatus: 'queued',
               paymentError: null,
               currentStep: 4,
-              jobs: s.jobs.map((j) => (j.id === s.jobId ? { ...j, status: 'queued' } : j)),
+              jobs: s.jobs.map((j) =>
+                j.id === (res.payment.print_job_id || s.jobId) ? { ...j, status: 'queued' } : j
+              ),
             }));
             toast.success('Payment Authorized', 'Your payment is confirmed and your document is queued to print.', {
               id: `pay_ok_${lookupId}`,
             });
             soundFx.playSuccess();
             get().fetchJobs();
-          } else if (status === 'failed') {
+            return 'captured';
+          }
+
+          if (status === 'failed') {
             set({
               jobStatus: 'failed',
               paymentError: 'Payment was declined or failed. Please try again.',
@@ -279,11 +302,40 @@ export const useUserPrintStore = create<UserPrintState>()(
               id: `pay_fail_${lookupId}`,
             });
             soundFx.playError();
+            return 'failed';
           }
+
+          return status || 'awaiting_payment';
         } catch {
-          // Non-fatal background check; retry on next tick
+          return null;
         }
       },
+
+      handleGatewayReturn: async (returnedOrderId: string) => {
+        if (!returnedOrderId) return;
+
+        // Clean redirect query parameters from browser address bar
+        if (typeof window !== 'undefined' && window.history?.replaceState) {
+          window.history.replaceState({}, document.title, window.location.pathname);
+        }
+
+        set({
+          orderId: returnedOrderId,
+          jobStatus: 'awaiting_payment',
+          paymentError: null,
+        });
+
+        // Reconcile payment briefly in case gateway webhook is still ~500ms in flight
+        for (let attempt = 0; attempt < 10; attempt++) {
+          const status = await get().pollPaymentStatus();
+          if (status === 'captured' || status === 'failed') {
+            return;
+          }
+          await new Promise((r) => setTimeout(r, 1000));
+        }
+      },
+
+      setPaymentError: (error) => set({ paymentError: error }),
 
       cancelPendingPayment: () => {
         set({

@@ -18,10 +18,19 @@ function UserKioskPage() {
   const currentStep = useUserPrintStore((s) => s.currentStep);
   const isAcceptingJobs = useUserPrintStore((s) => s.isAcceptingJobs);
   const initSession = useUserPrintStore((s) => s.initSession);
+  const handleGatewayReturn = useUserPrintStore((s) => s.handleGatewayReturn);
 
   useEffect(() => {
-    initSession();
-  }, [initSession]);
+    const params = new URLSearchParams(window.location.search);
+    const isCfReturn = params.get('cf_return') === 'true';
+    const returnedOrderId = params.get('order_id');
+
+    initSession().then(() => {
+      if (isCfReturn && returnedOrderId) {
+        handleGatewayReturn(returnedOrderId);
+      }
+    });
+  }, [initSession, handleGatewayReturn]);
 
 
   if (isAcceptingJobs === null) {

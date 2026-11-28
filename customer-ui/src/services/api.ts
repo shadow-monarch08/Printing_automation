@@ -59,6 +59,9 @@ export const api = {
     if (config.sessionId) {
       formData.append('sessionId', config.sessionId);
     }
+    if (typeof window !== 'undefined' && window.location?.origin) {
+      formData.append('returnOrigin', window.location.origin);
+    }
 
     const res = await apiClient.post<{
       success: boolean;
@@ -66,6 +69,9 @@ export const api = {
       paymentId: string;
       orderId: string;
       checkoutUrl: string;
+      paymentSessionId?: string | null;
+      gateway?: string;
+      gatewayEnv?: 'sandbox' | 'production';
       amount: number;
       currency: string;
       tokenNumber?: number | null;
@@ -80,6 +86,9 @@ export const api = {
       paymentId: res.paymentId,
       orderId: res.orderId,
       checkoutUrl: res.checkoutUrl,
+      paymentSessionId: res.paymentSessionId ?? null,
+      gateway: res.gateway || 'mock',
+      gatewayEnv: res.gatewayEnv || 'sandbox',
       amount: res.amount,
       currency: res.currency,
       tokenNumber: res.tokenNumber ?? null,
