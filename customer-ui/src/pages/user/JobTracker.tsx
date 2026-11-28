@@ -198,7 +198,7 @@ export function JobTracker() {
                 {/* Cost */}
                 {Number(job.cost || 0) > 0 && (
                   <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.85rem', fontWeight: 800, color: 'var(--accent-primary)', flexShrink: 0 }}>
-                    ₹{Number(job.cost).toFixed(2)}
+                    ₹{(Number(job.cost) / 100).toFixed(2)}
                   </div>
                 )}
               </div>

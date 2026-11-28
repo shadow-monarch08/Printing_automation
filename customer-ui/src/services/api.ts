@@ -60,8 +60,48 @@ export const api = {
       formData.append('sessionId', config.sessionId);
     }
 
-    const res = await apiClient.post<{ success: boolean; jobId: string; message: string }>('/print', formData, true);
-    return { jobId: res.jobId, eta: '~2 minutes' };
+    const res = await apiClient.post<{
+      success: boolean;
+      jobId: string;
+      paymentId: string;
+      orderId: string;
+      checkoutUrl: string;
+      amount: number;
+      currency: string;
+      tokenNumber?: number | null;
+      upiUri?: string | null;
+      mode?: 'COUNTER_ASSISTED' | 'GATEWAY_AUTONOMOUS';
+      status: string;
+      message: string;
+    }>('/print/create-order', formData, true);
+
+    return {
+      jobId: res.jobId,
+      paymentId: res.paymentId,
+      orderId: res.orderId,
+      checkoutUrl: res.checkoutUrl,
+      amount: res.amount,
+      currency: res.currency,
+      tokenNumber: res.tokenNumber ?? null,
+      upiUri: res.upiUri ?? null,
+      mode: res.mode || 'GATEWAY_AUTONOMOUS',
+      status: res.status || 'awaiting_payment',
+      eta: '~2 minutes',
+    };
+  },
+
+  fetchPaymentStatus: async (paymentIdOrOrderId: string) => {
+    return apiClient.get<{
+      success: boolean;
+      payment: {
+        id: string;
+        print_job_id: string;
+        order_id: string;
+        status: 'awaiting_payment' | 'captured' | 'failed';
+        amount: number;
+        token_number?: number | null;
+      };
+    }>(`/payments/${encodeURIComponent(paymentIdOrOrderId)}`, { skipGlobalError: true });
   },
 
   fetchDashboardMetrics: async () => {

@@ -36,7 +36,14 @@ interface UserPrintState {
   quote: Quote | null;
 
   jobId: string | null;
-  jobStatus: 'queued' | 'spooling' | 'printing' | 'done' | 'failed' | null;
+  jobStatus: 'awaiting_payment' | 'queued' | 'spooling' | 'printing' | 'done' | 'failed' | null;
+  orderId: string | null;
+  paymentId: string | null;
+  checkoutUrl: string | null;
+  tokenNumber: number | null;
+  upiUri: string | null;
+  paymentMode: 'COUNTER_ASSISTED' | 'GATEWAY_AUTONOMOUS' | null;
+  paymentError: string | null;
   jobsAhead: number;
   jobs: BackendJob[];
 
@@ -49,6 +56,8 @@ interface UserPrintState {
   updateConfig: (partial: Partial<Pick<UserPrintState, 'copies' | 'colorMode' | 'duplex' | 'orientation'>>) => void;
   generateQuote: () => Promise<void>;
   submitJob: () => Promise<void>;
+  pollPaymentStatus: () => Promise<void>;
+  cancelPendingPayment: () => void;
   goToStep: (step: 1 | 2 | 3 | 4) => void;
   reset: () => void;
   fetchKioskStatus: () => Promise<void>;
@@ -76,6 +85,13 @@ export const useUserPrintStore = create<UserPrintState>()(
 
       jobId: null,
       jobStatus: null,
+      orderId: null,
+      paymentId: null,
+      checkoutUrl: null,
+      tokenNumber: null,
+      upiUri: null,
+      paymentMode: null,
+      paymentError: null,
       jobsAhead: 0,
       jobs: [],
 
@@ -199,31 +215,89 @@ export const useUserPrintStore = create<UserPrintState>()(
             id: jobId,
             filename: state.filePreview?.name || 'Document.pdf',
             owner: 'Guest User',
-            targetPrinter: 'Thermal POS Printer',
-            printer: 'Thermal POS Printer',
+            targetPrinter: 'Assigned Printer',
+            printer: 'Assigned Printer',
             pages: state.filePreview?.pages || 1,
             copies: state.copies,
             colorMode: state.colorMode,
             duplex: state.duplex,
-            status: 'queued',
-            cost: state.quote?.totalCost || 0,
+            status: 'awaiting_payment',
+            cost: result.amount ?? state.quote?.totalCost ?? 0,
             createdAt: new Date().toISOString(),
             progress: 0,
             sessionId: state.sessionId || undefined,
           };
 
           set((s) => ({
-            jobId: jobId,
-            jobStatus: 'queued',
+            jobId,
+            jobStatus: 'awaiting_payment',
+            orderId: result.orderId,
+            paymentId: result.paymentId,
+            checkoutUrl: result.checkoutUrl,
+            tokenNumber: result.tokenNumber,
+            upiUri: result.upiUri,
+            paymentMode: result.mode,
+            paymentError: null,
             jobsAhead: 0,
-            currentStep: 4,
+            // Stay on Step 3 so customer completes Payment Gateway Checkout before tracking print
+            currentStep: 3,
             jobs: [newJobPayload as any, ...s.jobs.filter((j) => j.id !== jobId)],
           }));
-
-          get().fetchJobs();
         } catch (e) {
-          console.error('Failed to submit print job:', e);
+          console.error('Failed to stage payment order:', e);
         }
+      },
+
+      pollPaymentStatus: async () => {
+        const state = get();
+        if (state.jobStatus !== 'awaiting_payment') return;
+        const lookupId = state.orderId || state.paymentId;
+        if (!lookupId) return;
+
+        try {
+          const res = await api.fetchPaymentStatus(lookupId);
+          const status = res?.payment?.status;
+
+          if (status === 'captured') {
+            set((s) => ({
+              jobStatus: 'queued',
+              paymentError: null,
+              currentStep: 4,
+              jobs: s.jobs.map((j) => (j.id === s.jobId ? { ...j, status: 'queued' } : j)),
+            }));
+            toast.success('Payment Authorized', 'Your payment is confirmed and your document is queued to print.', {
+              id: `pay_ok_${lookupId}`,
+            });
+            soundFx.playSuccess();
+            get().fetchJobs();
+          } else if (status === 'failed') {
+            set({
+              jobStatus: 'failed',
+              paymentError: 'Payment was declined or failed. Please try again.',
+            });
+            toast.error('Payment Failed', 'Transaction was not completed. You can retry checkout.', {
+              id: `pay_fail_${lookupId}`,
+            });
+            soundFx.playError();
+          }
+        } catch {
+          // Non-fatal background check; retry on next tick
+        }
+      },
+
+      cancelPendingPayment: () => {
+        set({
+          jobId: null,
+          jobStatus: null,
+          orderId: null,
+          paymentId: null,
+          checkoutUrl: null,
+          tokenNumber: null,
+          upiUri: null,
+          paymentMode: null,
+          paymentError: null,
+          currentStep: 3,
+        });
       },
 
       goToStep: (step) => set({ currentStep: step }),
@@ -242,6 +316,13 @@ export const useUserPrintStore = create<UserPrintState>()(
           quote: null,
           jobId: null,
           jobStatus: null,
+          orderId: null,
+          paymentId: null,
+          checkoutUrl: null,
+          tokenNumber: null,
+          upiUri: null,
+          paymentMode: null,
+          paymentError: null,
           jobs: [],
         });
         // Mint a pristine server session for the next customer cycle
@@ -255,6 +336,12 @@ export const useUserPrintStore = create<UserPrintState>()(
         sessionId: state.sessionId,
         jobId: state.jobId,
         jobStatus: state.jobStatus,
+        orderId: state.orderId,
+        paymentId: state.paymentId,
+        checkoutUrl: state.checkoutUrl,
+        tokenNumber: state.tokenNumber,
+        upiUri: state.upiUri,
+        paymentMode: state.paymentMode,
         currentStep: state.currentStep,
         filePreview: state.filePreview,
         quote: state.quote,
@@ -307,11 +394,21 @@ customerEventBus.on('customer:job:queued', (payload) => {
 
   useUserPrintStore.setState((state) => {
     const exists = state.jobs.some((j) => j.id === formattedJob.id);
+    const isCurrentJob = state.jobId === payload.id;
+    const shouldAdvance = isCurrentJob && state.currentStep === 3;
+    if (shouldAdvance) {
+      toast.success('Payment Authorized', 'Your payment is confirmed and your document is queued to print.', {
+        id: `pay_ok_${state.orderId || payload.id}`,
+      });
+      soundFx.playSuccess();
+    }
     return {
       jobs: exists
         ? state.jobs.map((j) => (j.id === formattedJob.id ? { ...j, ...formattedJob } : j))
         : [formattedJob, ...state.jobs],
-      jobStatus: state.jobId === payload.id ? 'queued' : state.jobStatus,
+      jobStatus: isCurrentJob ? 'queued' : state.jobStatus,
+      paymentError: isCurrentJob ? null : state.paymentError,
+      currentStep: shouldAdvance ? 4 : state.currentStep,
     };
   });
 });
@@ -323,7 +420,9 @@ customerEventBus.on('customer:job:active', (payload) => {
   useUserPrintStore.setState((state) => {
     // Layer 2 Shallow Guard: only update if state or details actually changed
     const currentJob = state.jobs.find((j) => j.id === payload.id);
-    if (currentJob && currentJob.status === activeStatus && state.jobStatus === activeStatus) {
+    const isCurrentJob = state.jobId === payload.id;
+    const shouldAdvance = isCurrentJob && state.currentStep === 3;
+    if (!shouldAdvance && currentJob && currentJob.status === activeStatus && state.jobStatus === activeStatus) {
       return state; // No-op
     }
 
@@ -337,7 +436,9 @@ customerEventBus.on('customer:job:active', (payload) => {
             }
           : job
       ),
-      jobStatus: state.jobId === payload.id ? 'printing' : state.jobStatus,
+      jobStatus: isCurrentJob ? 'printing' : state.jobStatus,
+      paymentError: isCurrentJob ? null : state.paymentError,
+      currentStep: shouldAdvance ? 4 : state.currentStep,
     };
   });
 });
