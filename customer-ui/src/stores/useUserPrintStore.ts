@@ -44,6 +44,7 @@ interface UserPrintState {
   upiUri: string | null;
   paymentMode: 'COUNTER_ASSISTED' | 'GATEWAY_AUTONOMOUS' | null;
   paymentError: string | null;
+  isReconcilingReturn: boolean;
   jobsAhead: number;
   jobs: BackendJob[];
 
@@ -64,7 +65,7 @@ interface UserPrintState {
     gatewayEnv: 'sandbox' | 'production';
   } | null>;
   pollPaymentStatus: () => Promise<'awaiting_payment' | 'captured' | 'failed' | null>;
-  handleGatewayReturn: (returnedOrderId: string) => Promise<void>;
+  handleGatewayReturn: (returnedOrderId: string, cfStatusHint?: string | null) => Promise<void>;
   setPaymentError: (error: string | null) => void;
   cancelPendingPayment: () => void;
   goToStep: (step: 1 | 2 | 3 | 4) => void;
@@ -101,6 +102,7 @@ export const useUserPrintStore = create<UserPrintState>()(
       upiUri: null,
       paymentMode: null,
       paymentError: null,
+      isReconcilingReturn: false,
       jobsAhead: 0,
       jobs: [],
 
@@ -208,16 +210,23 @@ export const useUserPrintStore = create<UserPrintState>()(
           state = get();
         }
         try {
-          const result = await api.submitPrintJob({
-            file: state.file,
-            quote: state.quote,
-            sessionId: state.sessionId,
-            pages: state.filePreview?.pages || state.quote?.totalPages || 1,
-            copies: state.copies,
-            colorMode: state.colorMode,
-            duplex: state.duplex,
-            orientation: state.orientation,
-          });
+          // If returning from checkout (state.file cleared by full-page redirect), retry staged job on Pi disk
+          const result =
+            !state.file && state.jobId
+              ? await api.retryStagedOrder({
+                  jobId: state.jobId,
+                  sessionId: state.sessionId,
+                })
+              : await api.submitPrintJob({
+                  file: state.file,
+                  quote: state.quote,
+                  sessionId: state.sessionId,
+                  pages: state.filePreview?.pages || state.quote?.totalPages || 1,
+                  copies: state.copies,
+                  colorMode: state.colorMode,
+                  duplex: state.duplex,
+                  orientation: state.orientation,
+                });
 
           const jobId = result.jobId || `JOB_${Date.now()}`;
           const newJobPayload = {
@@ -260,8 +269,10 @@ export const useUserPrintStore = create<UserPrintState>()(
             gateway: result.gateway || 'mock',
             gatewayEnv: result.gatewayEnv || 'sandbox',
           };
-        } catch (e) {
+        } catch (e: any) {
           console.error('Failed to stage payment order:', e);
+          const msg = e?.message || 'Unable to create payment order. Please try again.';
+          set({ paymentError: msg });
           return null;
         }
       },
@@ -274,12 +285,59 @@ export const useUserPrintStore = create<UserPrintState>()(
         try {
           const res = await api.fetchPaymentStatus(lookupId);
           const status = res?.payment?.status;
+          const jobMeta = res?.job;
+
+          if (jobMeta?.session_id && jobMeta.session_id !== state.sessionId) {
+            realtimeClient.subscribeSession(jobMeta.session_id);
+          }
+
+          if (jobMeta) {
+            const hydratedJob: BackendJob = {
+              id: jobMeta.id,
+              cupsJobId: null,
+              filename: jobMeta.filename,
+              owner: 'Guest User',
+              targetPrinter: 'Assigned Printer',
+              pages: jobMeta.pages,
+              copies: jobMeta.copies,
+              colorMode: jobMeta.color_mode,
+              duplex: jobMeta.duplex,
+              orientation: 'portrait',
+              status: (jobMeta.status as any) || (status === 'captured' ? 'queued' : 'awaiting_payment'),
+              cost: jobMeta.cost,
+              submittedAt: jobMeta.submitted_at,
+              completedAt: null,
+              error: null,
+            };
+
+            set((s) => ({
+              sessionId: jobMeta.session_id || s.sessionId,
+              jobId: jobMeta.id,
+              filePreview: s.filePreview || {
+                name: jobMeta.filename,
+                size: 0,
+                type: 'application/pdf',
+                pages: jobMeta.pages,
+              },
+              quote: s.quote || {
+                totalPages: jobMeta.pages * jobMeta.copies,
+                costPerPage: 0,
+                totalCost: jobMeta.cost,
+                eta: '~2 minutes',
+              },
+              copies: jobMeta.copies || s.copies,
+              colorMode: jobMeta.color_mode || s.colorMode,
+              duplex: jobMeta.duplex || s.duplex,
+              jobs: [hydratedJob, ...s.jobs.filter((j) => j.id !== hydratedJob.id)],
+            }));
+          }
 
           if (status === 'captured') {
             set((s) => ({
               jobId: res.payment.print_job_id || s.jobId,
               jobStatus: 'queued',
               paymentError: null,
+              isReconcilingReturn: false,
               currentStep: 4,
               jobs: s.jobs.map((j) =>
                 j.id === (res.payment.print_job_id || s.jobId) ? { ...j, status: 'queued' } : j
@@ -296,7 +354,8 @@ export const useUserPrintStore = create<UserPrintState>()(
           if (status === 'failed') {
             set({
               jobStatus: 'failed',
-              paymentError: 'Payment was declined or failed. Please try again.',
+              isReconcilingReturn: false,
+              paymentError: 'Payment was declined or failed. Tap PAY & PRINT to retry.',
             });
             toast.error('Payment Failed', 'Transaction was not completed. You can retry checkout.', {
               id: `pay_fail_${lookupId}`,
@@ -311,7 +370,7 @@ export const useUserPrintStore = create<UserPrintState>()(
         }
       },
 
-      handleGatewayReturn: async (returnedOrderId: string) => {
+      handleGatewayReturn: async (returnedOrderId: string, cfStatusHint?: string | null) => {
         if (!returnedOrderId) return;
 
         // Clean redirect query parameters from browser address bar
@@ -322,17 +381,40 @@ export const useUserPrintStore = create<UserPrintState>()(
         set({
           orderId: returnedOrderId,
           jobStatus: 'awaiting_payment',
+          isReconcilingReturn: true,
           paymentError: null,
         });
 
-        // Reconcile payment briefly in case gateway webhook is still ~500ms in flight
-        for (let attempt = 0; attempt < 10; attempt++) {
+        const firstCheck = await get().pollPaymentStatus();
+        if (firstCheck === 'captured' || firstCheck === 'failed') {
+          set({ isReconcilingReturn: false });
+          return;
+        }
+
+        if (cfStatusHint === 'cancelled') {
+          set({
+            isReconcilingReturn: false,
+            currentStep: 3,
+            paymentError: 'Payment was cancelled. Tap PAY & PRINT to try again.',
+          });
+          return;
+        }
+
+        const maxExtraAttempts = cfStatusHint === 'incomplete' ? 2 : 7;
+        for (let attempt = 0; attempt < maxExtraAttempts; attempt++) {
+          await new Promise((r) => setTimeout(r, 1000));
           const status = await get().pollPaymentStatus();
           if (status === 'captured' || status === 'failed') {
+            set({ isReconcilingReturn: false });
             return;
           }
-          await new Promise((r) => setTimeout(r, 1000));
         }
+
+        set({
+          isReconcilingReturn: false,
+          currentStep: 3,
+          paymentError: 'Payment confirmation was not received yet. Tap PAY & PRINT to retry checkout.',
+        });
       },
 
       setPaymentError: (error) => set({ paymentError: error }),

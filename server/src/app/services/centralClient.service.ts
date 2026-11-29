@@ -55,6 +55,27 @@ export class CentralClientService {
   }
 
   /**
+   * Resolves the Central Server HTTP(S) base URL cleanly without WebSocket stream suffix.
+   */
+  public resolveHttpBaseUrl(): string {
+    const raw =
+      process.env.CENTRAL_SERVER_HTTP_URL ||
+      process.env.CENTRAL_SERVER_URL ||
+      'http://127.0.0.1:4000';
+    let httpUrl = raw
+      .trim()
+      .replace(/^ws:\/\//, 'http://')
+      .replace(/^wss:\/\//, 'https://')
+      .replace(/\/+$/, '');
+    if (httpUrl.endsWith('/api/v1/kiosks/stream')) {
+      httpUrl = httpUrl.slice(0, -'/api/v1/kiosks/stream'.length);
+    } else if (httpUrl.endsWith('/v1/kiosks/stream')) {
+      httpUrl = httpUrl.slice(0, -'/v1/kiosks/stream'.length);
+    }
+    return httpUrl;
+  }
+
+  /**
    * Retrieves kiosk authentication credentials.
    */
   public getCredentials(): { kioskId: string; kioskToken: string } {
@@ -115,13 +136,12 @@ export class CentralClientService {
     try {
       const parsed = new URL(baseWsUrl);
       parsed.searchParams.set('kioskId', kioskId);
-      parsed.searchParams.set('token', kioskToken);
       targetUrl = parsed.toString();
     } catch {
-      targetUrl = `${baseWsUrl}?kioskId=${encodeURIComponent(kioskId)}&token=${encodeURIComponent(kioskToken)}`;
+      targetUrl = `${baseWsUrl}?kioskId=${encodeURIComponent(kioskId)}`;
     }
 
-    console.log(`[CentralClient] Connecting outbound WebSocket stream to ${targetUrl} as kiosk "${kioskId}"...`);
+    console.log(`[CentralClient] Connecting outbound WebSocket stream to ${baseWsUrl} as kiosk "${kioskId}"...`);
 
     try {
       this.ws = new WebSocket(targetUrl, {
@@ -235,7 +255,7 @@ export class CentralClientService {
     }
   }
 
-  private async handlePaymentAuthorized(message: CentralWSMessage): Promise<void> {
+  public async handlePaymentAuthorized(message: CentralWSMessage): Promise<void> {
     const { jobId, orderId, paymentId, amount } = message;
     if (!jobId && !orderId) {
       console.warn('[CentralClient] PAYMENT_AUTHORIZED received without jobId or orderId');
@@ -323,7 +343,7 @@ export class CentralClientService {
     }
   }
 
-  private async handlePaymentFailed(message: CentralWSMessage): Promise<void> {
+  public async handlePaymentFailed(message: CentralWSMessage): Promise<void> {
     const { jobId, orderId, paymentId } = message;
     console.warn(`🛑 [CentralClient] PAYMENT_FAILED received for jobId: ${jobId}, orderId: ${orderId}`);
 

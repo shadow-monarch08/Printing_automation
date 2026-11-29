@@ -37,13 +37,13 @@ export async function releasePrint(req: Request, res: Response) {
 
 export async function getPaymentStatus(req: Request, res: Response) {
   const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
-  const payment = paymentService.getPaymentByIdOrOrderId(id);
+  const result = await paymentService.reconcilePaymentStatus(id);
 
-  if (!payment) {
+  if (!result) {
     return res.status(404).json({ success: false, error: 'Payment not found' });
   }
 
-  return res.json({ success: true, payment });
+  return res.json({ success: true, payment: result.payment, job: result.job });
 }
 
 export async function listPayments(req: Request, res: Response) {

@@ -8,11 +8,107 @@ import { PrintJobData } from '../../infrastructure/printMaster.queue';
 import { systemCommands } from '../../commands/system.commands';
 import * as pricingService from './pricing.service';
 import { getSystemConfig } from './config.db.service';
+import { centralClientService } from './centralClient.service';
+import { sendSignedNmsRequest } from '../utils/nmsSigner.utils';
 import { ValidationError } from '../utils/errors';
 import { PaymentRow, PaymentMode, OrderCreatePayload } from '../types/payment.types';
 
 let inMemoryTokenCounter = 0;
 const inMemoryStagedJobs = new Map<string, PrintJobData>();
+const lastSyncAttemptByOrder = new Map<string, number>();
+
+async function stageJobData(jobId: string, jobData: PrintJobData): Promise<void> {
+  if (redisConnection.status === 'ready') {
+    try {
+      await redisConnection.setex(REDIS_KEYS.stagedJob(jobId), REDIS_TTLS.STAGED_JOB, JSON.stringify(jobData));
+      return;
+    } catch {
+      // Fall through to memory cache
+    }
+  }
+  inMemoryStagedJobs.set(jobId, jobData);
+}
+
+async function createOrderOnCentral(params: {
+  kioskId: string;
+  amountInPaise: number;
+  jobId: string;
+  notes: Record<string, any>;
+  returnOrigin?: string;
+}): Promise<{
+  orderId: string;
+  checkoutUrl: string;
+  paymentSessionId: string | null;
+  gateway: string;
+  gatewayEnv: 'sandbox' | 'production';
+  commission: number;
+}> {
+  let orderId = `ord_${uuidv4().replace(/-/g, '').slice(0, 16)}`;
+  let checkoutUrl = `http://127.0.0.1:5001/checkout/${orderId}`;
+  let paymentSessionId: string | null = null;
+  let gateway = 'mock';
+  let gatewayEnv: 'sandbox' | 'production' = 'sandbox';
+  let commission = 0;
+
+  const centralUrl = centralClientService.resolveHttpBaseUrl();
+  const { kioskId: credKioskId, kioskToken } = centralClientService.getCredentials();
+  const effectiveKioskId = params.kioskId || credKioskId;
+
+  try {
+    const centralRes = await sendSignedNmsRequest<any>({
+      baseUrl: centralUrl,
+      path: '/api/v1/orders',
+      method: 'POST',
+      deviceId: effectiveKioskId,
+      deviceSecret: kioskToken,
+      timeoutMs: 6000,
+      body: {
+        kioskId: effectiveKioskId,
+        amountInPaise: params.amountInPaise,
+        jobId: params.jobId,
+        currency: 'INR',
+        ...(params.returnOrigin ? { returnOrigin: params.returnOrigin } : {}),
+        notes: params.notes,
+      },
+    });
+
+    if (centralRes.ok && centralRes.data) {
+      if (centralRes.data.orderId) orderId = centralRes.data.orderId;
+      if (centralRes.data.checkoutUrl) checkoutUrl = centralRes.data.checkoutUrl;
+      if (centralRes.data.paymentSessionId) paymentSessionId = centralRes.data.paymentSessionId;
+      if (centralRes.data.gateway) gateway = centralRes.data.gateway;
+      if (centralRes.data.gatewayEnv) gatewayEnv = centralRes.data.gatewayEnv;
+      if (centralRes.data.commission !== undefined) commission = centralRes.data.commission;
+    } else {
+      console.warn(
+        `[PaymentService] Central Server returned HTTP ${centralRes.status} during order creation; using edge fallback.`
+      );
+    }
+  } catch (err: any) {
+    console.warn(
+      `[PaymentService] Central Server order creation unreachable at ${centralUrl}, using edge autonomous order:`,
+      err?.message || err
+    );
+  }
+
+  return { orderId, checkoutUrl, paymentSessionId, gateway, gatewayEnv, commission };
+}
+
+function buildMode2UpiUri(
+  paymentMode: PaymentMode,
+  config: ReturnType<typeof getSystemConfig>,
+  cost: number,
+  orderId: string,
+  jobId: string,
+  tokenNumber: number | null
+): string | null {
+  if (paymentMode !== 'COUNTER_ASSISTED') return null;
+  const shopVpa = config?.shopUpiVpa || 'merchant@okhdfcbank';
+  const shopName = config?.shopUpiName || config?.shopName || 'Print Shop';
+  const amountInRupees = (cost / 100).toFixed(2);
+  const tokenBadge = tokenNumber ? `#${String(tokenNumber).padStart(2, '0')}` : `#${jobId.slice(0, 4)}`;
+  return `upi://pay?pa=${encodeURIComponent(shopVpa)}&pn=${encodeURIComponent(shopName)}&am=${amountInRupees}&tr=${encodeURIComponent(orderId)}&tn=${encodeURIComponent('Print-Token-' + tokenBadge)}&cu=INR`;
+}
 
 /**
  * Validates binary magic bytes to prevent polyglot PDF exploits (CVE-2023-36664 / Pillar 6).
@@ -243,52 +339,20 @@ export async function createPaymentOrder(params: CreateOrderParams): Promise<Ord
     submittedAt: new Date().toISOString(),
   };
 
-  // 6. Contact Central Server to register order and get checkout URL / session token
-  let orderId = `ord_${uuidv4().replace(/-/g, '').slice(0, 16)}`;
-  let checkoutUrl = `http://127.0.0.1:5001/checkout/${orderId}`;
-  let paymentSessionId: string | null = null;
-  let gateway = 'mock';
-  let gatewayEnv: 'sandbox' | 'production' = 'sandbox';
-  let commission = 0;
-
-  const centralBaseUrl = process.env.CENTRAL_SERVER_HTTP_URL || process.env.CENTRAL_SERVER_URL || 'http://127.0.0.1:4000';
-  let centralUrl = centralBaseUrl.replace(/^ws:\/\//, 'http://').replace(/^wss:\/\//, 'https://');
-  if (centralUrl.endsWith('/v1/kiosks/stream')) {
-    centralUrl = centralUrl.replace('/v1/kiosks/stream', '');
-  }
-
-  try {
-    const centralRes = await fetch(`${centralUrl}/v1/orders`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        kioskId,
-        amountInPaise: cost,
-        jobId,
-        currency: 'INR',
-        ...(params.returnOrigin ? { returnOrigin: params.returnOrigin } : {}),
-        notes: {
-          sessionId,
-          tokenNumber,
-          paymentId,
-          paymentMode,
-        },
-      }),
-      signal: AbortSignal.timeout(6000),
+  // 6. Contact Central Server (signed HMAC) to register order and get checkout URL / session token
+  const { orderId, checkoutUrl, paymentSessionId, gateway, gatewayEnv, commission } =
+    await createOrderOnCentral({
+      kioskId,
+      amountInPaise: cost,
+      jobId,
+      returnOrigin: params.returnOrigin,
+      notes: {
+        sessionId,
+        tokenNumber,
+        paymentId,
+        paymentMode,
+      },
     });
-
-    if (centralRes.ok) {
-      const centralData = (await centralRes.json()) as any;
-      if (centralData.orderId) orderId = centralData.orderId;
-      if (centralData.checkoutUrl) checkoutUrl = centralData.checkoutUrl;
-      if (centralData.paymentSessionId) paymentSessionId = centralData.paymentSessionId;
-      if (centralData.gateway) gateway = centralData.gateway;
-      if (centralData.gatewayEnv) gatewayEnv = centralData.gatewayEnv;
-      if (centralData.commission !== undefined) commission = centralData.commission;
-    }
-  } catch (err: any) {
-    console.warn(`[PaymentService] Central Server order creation unreachable at ${centralUrl}, using edge autonomous order:`, err?.message || err);
-  }
 
   // 7. Ensure kiosk session exists in SQLite Cold Tier
   if (sessionId) {
@@ -314,29 +378,13 @@ export async function createPaymentOrder(params: CreateOrderParams): Promise<Ord
       id, print_job_id, order_id, token_number, amount, currency, status,
       payment_method, gateway, platform_commission, refund_status, created_at, updated_at
     )
-    VALUES (?, ?, ?, ?, ?, 'INR', 'awaiting_payment', ?, 'mock', ?, 'NONE', datetime('now'), datetime('now'))
-  `).run(paymentId, jobId, orderId, tokenNumber, cost, paymentMethod, commission);
+    VALUES (?, ?, ?, ?, ?, 'INR', 'awaiting_payment', ?, ?, ?, 'NONE', datetime('now'), datetime('now'))
+  `).run(paymentId, jobId, orderId, tokenNumber, cost, paymentMethod, gateway, commission);
 
-  // 10. Cache staged job data for rapid BullMQ enqueueing upon PAYMENT_AUTHORIZED
-  if (redisConnection.status === 'ready') {
-    try {
-      await redisConnection.setex(REDIS_KEYS.stagedJob(jobId), REDIS_TTLS.STAGED_JOB, JSON.stringify(jobData));
-    } catch {
-      inMemoryStagedJobs.set(jobId, jobData);
-    }
-  } else {
-    inMemoryStagedJobs.set(jobId, jobData);
-  }
+  await stageJobData(jobId, jobData);
 
   // 10. Generate Mode 2 Dynamic UPI URI
-  let upiUri: string | null = null;
-  if (paymentMode === 'COUNTER_ASSISTED') {
-    const shopVpa = config?.shopUpiVpa || 'merchant@okhdfcbank';
-    const shopName = config?.shopUpiName || config?.shopName || 'Print Shop';
-    const amountInRupees = (cost / 100).toFixed(2);
-    const tokenBadge = tokenNumber ? `#${String(tokenNumber).padStart(2, '0')}` : `#${jobId.slice(0, 4)}`;
-    upiUri = `upi://pay?pa=${encodeURIComponent(shopVpa)}&pn=${encodeURIComponent(shopName)}&am=${amountInRupees}&tr=${encodeURIComponent(orderId)}&tn=${encodeURIComponent('Print-Token-' + tokenBadge)}&cu=INR`;
-  }
+  const upiUri = buildMode2UpiUri(paymentMode, config, cost, orderId, jobId, tokenNumber);
 
   return {
     jobId,
@@ -414,9 +462,190 @@ export async function clearStagedJob(jobId: string): Promise<void> {
  */
 export function getPaymentByIdOrOrderId(id: string): PaymentRow | null {
   const row = db.prepare(`
-    SELECT * FROM payments WHERE id = ? OR order_id = ?
+    SELECT * FROM payments WHERE id = ? OR order_id = ? ORDER BY created_at DESC LIMIT 1
   `).get(id, id) as PaymentRow | undefined;
   return row || null;
+}
+
+/**
+ * Re-creates a fresh gateway payment order for an already-staged print job on disk
+ * (prevents forcing users to re-upload their PDF when returning after cancelling checkout).
+ */
+export async function retryPaymentOrder(params: {
+  jobId: string;
+  sessionId?: string | null;
+  returnOrigin?: string;
+}): Promise<OrderCreatePayload> {
+  const jobRow = db.prepare('SELECT * FROM print_jobs WHERE id = ?').get(params.jobId) as any;
+  if (!jobRow) {
+    throw new ValidationError('JOB_NOT_FOUND', 'Staged print job not found. Please upload your document again.');
+  }
+
+  if (jobRow.status && !['awaiting_payment', 'failed'].includes(String(jobRow.status))) {
+    throw new ValidationError(
+      'JOB_ALREADY_QUEUED',
+      `Print job is already in "${jobRow.status}" state and cannot be re-billed.`
+    );
+  }
+
+  if (!jobRow.file_path || !fs.existsSync(jobRow.file_path)) {
+    throw new ValidationError(
+      'STAGED_FILE_EXPIRED',
+      'Uploaded document is no longer available on the kiosk. Please upload again.'
+    );
+  }
+
+  const config = getSystemConfig();
+  const paymentMode: PaymentMode = (config?.paymentMode as PaymentMode) || 'COUNTER_ASSISTED';
+  const kioskId = process.env.KIOSK_ID || config?.nmsDeviceId || 'kiosk_default_001';
+  const sessionId = params.sessionId || jobRow.session_id || 'anonymous';
+  const paymentId = uuidv4();
+  const cost = Number(jobRow.cost || 0);
+
+  let tokenNumber: number | null = null;
+  if (paymentMode === 'COUNTER_ASSISTED') {
+    tokenNumber = await getNextTokenNumber();
+  }
+
+  const { orderId, checkoutUrl, paymentSessionId, gateway, gatewayEnv, commission } =
+    await createOrderOnCentral({
+      kioskId,
+      amountInPaise: cost,
+      jobId: jobRow.id,
+      returnOrigin: params.returnOrigin,
+      notes: {
+        sessionId,
+        tokenNumber,
+        paymentId,
+        paymentMode,
+        retry: true,
+      },
+    });
+
+  db.prepare(`
+    UPDATE print_jobs SET status = 'awaiting_payment' WHERE id = ?
+  `).run(jobRow.id);
+
+  const paymentMethod = paymentMode === 'COUNTER_ASSISTED' ? 'UPI_QR' : 'UPI_INTENT';
+  db.prepare(`
+    INSERT INTO payments (
+      id, print_job_id, order_id, token_number, amount, currency, status,
+      payment_method, gateway, platform_commission, refund_status, created_at, updated_at
+    )
+    VALUES (?, ?, ?, ?, ?, 'INR', 'awaiting_payment', ?, ?, ?, 'NONE', datetime('now'), datetime('now'))
+  `).run(paymentId, jobRow.id, orderId, tokenNumber, cost, paymentMethod, gateway, commission);
+
+  await stageJobData(jobRow.id, {
+    id: jobRow.id,
+    filename: jobRow.filename,
+    filePath: jobRow.file_path,
+    owner: 'Guest',
+    sessionId: sessionId || undefined,
+    pages: jobRow.pages,
+    copies: jobRow.copies,
+    colorMode: jobRow.color_mode,
+    duplex: jobRow.duplex,
+    orientation: 'portrait',
+    cost,
+    attemptedPrinters: [],
+    submittedAt: jobRow.submitted_at,
+  });
+
+  const upiUri = buildMode2UpiUri(paymentMode, config, cost, orderId, jobRow.id, tokenNumber);
+
+  return {
+    jobId: jobRow.id,
+    paymentId,
+    orderId,
+    checkoutUrl,
+    paymentSessionId,
+    gateway,
+    gatewayEnv,
+    amount: cost,
+    currency: 'INR',
+    tokenNumber,
+    upiUri,
+    mode: paymentMode,
+    status: 'awaiting_payment',
+  };
+}
+
+/**
+ * Reconciles a payment status with Central NMS if still awaiting_payment (throttled per order),
+ * and returns joined payment + print_job metadata for cross-tab customer-ui session recovery.
+ */
+export async function reconcilePaymentStatus(idOrOrderId: string): Promise<{
+  payment: PaymentRow;
+  job: {
+    id: string;
+    session_id: string | null;
+    filename: string;
+    pages: number;
+    copies: number;
+    color_mode: string;
+    duplex: string;
+    cost: number;
+    status: string;
+    submitted_at: string;
+  } | null;
+} | null> {
+  let payment = getPaymentByIdOrOrderId(idOrOrderId);
+  if (!payment) return null;
+
+  if (payment.status === 'awaiting_payment' && payment.order_id) {
+    const now = Date.now();
+    const lastSync = lastSyncAttemptByOrder.get(payment.order_id) || 0;
+    if (now - lastSync >= 1500) {
+      lastSyncAttemptByOrder.set(payment.order_id, now);
+      try {
+        const centralUrl = centralClientService.resolveHttpBaseUrl();
+        const { kioskId, kioskToken } = centralClientService.getCredentials();
+        const syncRes = await sendSignedNmsRequest<any>({
+          baseUrl: centralUrl,
+          path: `/api/v1/orders/${encodeURIComponent(payment.order_id)}/sync`,
+          method: 'GET',
+          deviceId: kioskId,
+          deviceSecret: kioskToken,
+          timeoutMs: 5000,
+        });
+
+        if (syncRes.ok && syncRes.data) {
+          if (syncRes.data.status === 'paid') {
+            await centralClientService.handlePaymentAuthorized({
+              type: 'PAYMENT_AUTHORIZED',
+              jobId: payment.print_job_id,
+              orderId: payment.order_id,
+              paymentId: syncRes.data.paymentId,
+              amount: syncRes.data.amount,
+            });
+            payment = getPaymentByIdOrOrderId(idOrOrderId) || payment;
+          } else if (syncRes.data.status === 'failed' && syncRes.data.orderStatus === 'EXPIRED') {
+            await centralClientService.handlePaymentFailed({
+              type: 'PAYMENT_FAILED',
+              jobId: payment.print_job_id,
+              orderId: payment.order_id,
+              paymentId: syncRes.data.paymentId,
+            });
+            payment = getPaymentByIdOrOrderId(idOrOrderId) || payment;
+          }
+        }
+      } catch {
+        // Non-fatal: keep returning local SQLite state
+      }
+    }
+  }
+
+  const jobRow = db
+    .prepare(
+      `SELECT id, session_id, filename, pages, copies, color_mode, duplex, cost, status, submitted_at
+       FROM print_jobs WHERE id = ?`
+    )
+    .get(payment.print_job_id) as any;
+
+  return {
+    payment,
+    job: jobRow || null,
+  };
 }
 
 /**

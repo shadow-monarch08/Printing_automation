@@ -14,6 +14,7 @@ const router = Router();
 
 router.post("/", asyncHandler(requireValidSession), upload.single("file"), asyncHandler(printController.printFile));
 router.post("/create-order", upload.single("file"), asyncHandler(printController.createOrder));
+router.post("/retry-order", asyncHandler(printController.retryOrder));
 router.post("/quote", asyncHandler(requireValidSession), asyncHandler(printController.calculateQuote));
 
 export default router;

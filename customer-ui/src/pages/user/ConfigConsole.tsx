@@ -87,7 +87,7 @@ export function ConfigConsole() {
       </div>
 
       {/* Collapsible Document Preview Bar for Mobile */}
-      <div 
+      <div
         onClick={handleOpenPreviewModal}
         style={{
           width: '100%',
@@ -118,7 +118,7 @@ export function ConfigConsole() {
       <div className="config-split" style={{ width: '100%' }}>
 
         {/* Left Column: Paper Preview Frame (Desktop) */}
-        <div 
+        <div
           className="card paper-sheet config-payload desktop-only"
           style={{
             flex: 1,
@@ -169,7 +169,7 @@ export function ConfigConsole() {
         </div>
 
         {/* Right Column: Machined Control Panel */}
-        <div 
+        <div
           className="card config-settings-card"
           style={{
             flex: 1.2,
@@ -198,26 +198,26 @@ export function ConfigConsole() {
               <label style={{ display: 'block', fontFamily: 'var(--font-mono)', fontSize: '0.75rem', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-secondary)', marginBottom: '8px' }}>
                 [1] COPIES STEPPER
               </label>
-              <div 
-                style={{ 
-                  display: 'grid', 
-                  gridTemplateColumns: '56px 1fr 56px', 
-                  minHeight: '48px', 
-                  border: '1px solid var(--border-default)', 
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: '56px 1fr 56px',
+                  minHeight: '48px',
+                  border: '1px solid var(--border-default)',
                   borderRadius: '4px',
                   backgroundColor: 'var(--bg-primary)',
                   overflow: 'hidden'
                 }}
               >
-                <Button 
-                  variant="mechanical" 
-                  onClick={() => handleCopiesChange(copies - 1)} 
+                <Button
+                  variant="mechanical"
+                  onClick={() => handleCopiesChange(copies - 1)}
                   disabled={copies <= 1}
                   style={{ borderRadius: 0, minHeight: '48px', fontSize: '1.2rem', fontWeight: 800 }}
                 >
                   <Minus size={20} />
                 </Button>
-                <div 
+                <div
                   className="data-mono"
                   style={{
                     display: 'flex',
@@ -230,9 +230,9 @@ export function ConfigConsole() {
                 >
                   {copies}
                 </div>
-                <Button 
-                  variant="mechanical" 
-                  onClick={() => handleCopiesChange(copies + 1)} 
+                <Button
+                  variant="mechanical"
+                  onClick={() => handleCopiesChange(copies + 1)}
                   disabled={copies >= 100}
                   style={{ borderRadius: 0, minHeight: '48px', fontSize: '1.2rem', fontWeight: 800 }}
                 >
@@ -286,7 +286,7 @@ export function ConfigConsole() {
               rightIcon={<ChevronRight size={24} />}
               style={{ width: '100%', minHeight: '48px', fontSize: '1rem', fontFamily: 'var(--font-mono)', fontWeight: 800 }}
             >
-              GENERATE COST QUOTE &rarr;
+              GENERATE COST QUOTE
             </Button>
           </div>
         </div>
@@ -295,9 +295,9 @@ export function ConfigConsole() {
 
       {/* Mobile Pinned Bottom Sticky Action Bar */}
       <div className="mobile-bottom-bar">
-        <Button 
-          variant="mechanical" 
-          onClick={generateQuote} 
+        <Button
+          variant="mechanical"
+          onClick={generateQuote}
           rightIcon={<ChevronRight size={24} />}
           style={{ width: '100%', minHeight: '48px', fontFamily: 'var(--font-mono)', fontWeight: 800 }}
         >

@@ -145,7 +145,7 @@ export function DropZone() {
               rightIcon={<ChevronRight size={18} />}
               style={{ width: '100%', minHeight: '48px', fontFamily: 'var(--font-mono)', fontWeight: 800 }}
             >
-              PROCEED TO CONFIG &rarr;
+              PROCEED TO CONFIG
             </Button>
           </div>
         </div>
@@ -158,7 +158,7 @@ export function DropZone() {
             rightIcon={<ChevronRight size={18} />}
             style={{ width: '100%', minHeight: '48px', fontFamily: 'var(--font-mono)', fontWeight: 800 }}
           >
-            PROCEED TO CONFIG &rarr;
+            PROCEED TO CONFIG
           </Button>
         </div>
       </div>

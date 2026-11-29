@@ -17,6 +17,7 @@ import { useUserPrintStore } from './stores/useUserPrintStore';
 function UserKioskPage() {
   const currentStep = useUserPrintStore((s) => s.currentStep);
   const isAcceptingJobs = useUserPrintStore((s) => s.isAcceptingJobs);
+  const isReconcilingReturn = useUserPrintStore((s) => s.isReconcilingReturn);
   const initSession = useUserPrintStore((s) => s.initSession);
   const handleGatewayReturn = useUserPrintStore((s) => s.handleGatewayReturn);
 
@@ -24,19 +25,20 @@ function UserKioskPage() {
     const params = new URLSearchParams(window.location.search);
     const isCfReturn = params.get('cf_return') === 'true';
     const returnedOrderId = params.get('order_id');
+    const cfStatus = params.get('cf_status');
 
     initSession().then(() => {
       if (isCfReturn && returnedOrderId) {
-        handleGatewayReturn(returnedOrderId);
+        handleGatewayReturn(returnedOrderId, cfStatus);
       }
     });
   }, [initSession, handleGatewayReturn]);
 
 
-  if (isAcceptingJobs === null) {
+  if (isAcceptingJobs === null || isReconcilingReturn) {
     return (
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', flex: 1, minHeight: '360px', width: '100%' }}>
-        <LoadingNet message="Checking system status..." />
+        <LoadingNet message={isReconcilingReturn ? "Confirming Payment & Queuing Print Job..." : "Checking system status..."} />
       </div>
     );
   }

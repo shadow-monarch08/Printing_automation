@@ -99,6 +99,47 @@ export const api = {
     };
   },
 
+  retryStagedOrder: async (params: { jobId: string; sessionId?: string | null }) => {
+    const returnOrigin = typeof window !== 'undefined' ? window.location.origin : undefined;
+    const res = await apiClient.post<{
+      success: boolean;
+      jobId: string;
+      paymentId: string;
+      orderId: string;
+      checkoutUrl: string;
+      paymentSessionId?: string | null;
+      gateway?: string;
+      gatewayEnv?: 'sandbox' | 'production';
+      amount: number;
+      currency: string;
+      tokenNumber?: number | null;
+      upiUri?: string | null;
+      mode?: 'COUNTER_ASSISTED' | 'GATEWAY_AUTONOMOUS';
+      status: string;
+    }>('/print/retry-order', {
+      jobId: params.jobId,
+      ...(params.sessionId ? { sessionId: params.sessionId } : {}),
+      ...(returnOrigin ? { returnOrigin } : {}),
+    }, { skipGlobalError: true });
+
+    return {
+      jobId: res.jobId,
+      paymentId: res.paymentId,
+      orderId: res.orderId,
+      checkoutUrl: res.checkoutUrl,
+      paymentSessionId: res.paymentSessionId ?? null,
+      gateway: res.gateway || 'mock',
+      gatewayEnv: res.gatewayEnv || 'sandbox',
+      amount: res.amount,
+      currency: res.currency,
+      tokenNumber: res.tokenNumber ?? null,
+      upiUri: res.upiUri ?? null,
+      mode: res.mode || 'GATEWAY_AUTONOMOUS',
+      status: res.status || 'awaiting_payment',
+      eta: '~2 minutes',
+    };
+  },
+
   fetchPaymentStatus: async (paymentIdOrOrderId: string) => {
     return apiClient.get<{
       success: boolean;
@@ -110,6 +151,18 @@ export const api = {
         amount: number;
         token_number?: number | null;
       };
+      job?: {
+        id: string;
+        session_id?: string | null;
+        filename: string;
+        pages: number;
+        copies: number;
+        color_mode: 'color' | 'grayscale';
+        duplex: 'single' | 'double';
+        cost: number;
+        status: string;
+        submitted_at: string;
+      } | null;
     }>(`/payments/${encodeURIComponent(paymentIdOrOrderId)}`, { skipGlobalError: true });
   },
 

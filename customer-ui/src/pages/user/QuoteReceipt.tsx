@@ -1,37 +1,36 @@
 import { useEffect, useState } from 'react';
 import { useUserPrintStore } from '../../stores/useUserPrintStore';
-import { Receipt, ArrowLeft, CreditCard, AlertTriangle, Clock } from 'lucide-react';
+import { Receipt, ArrowLeft, CreditCard, AlertTriangle } from 'lucide-react';
 import { LoadingNet } from '../../components/shared/LoadingNet';
 import { Button } from '../../components/shared/Button';
 import { soundFx } from '../../utils/sound';
-import { openCashfreeModal } from '../../utils/cashfreeCheckout';
 
 export function QuoteReceipt() {
   const {
     quote,
+    file,
     copies,
     colorMode,
     duplex,
     orientation,
-    jobStatus,
     paymentError,
     submitJob,
-    pollPaymentStatus,
     setPaymentError,
     goToStep,
+    reset,
   } = useUserPrintStore();
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [awaitingConfirmation, setAwaitingConfirmation] = useState(false);
 
-  // Background confirmation poller once modal completes or while webhook settles
+  // Reset frozen loading state if mobile browser restores this view from bfcache on Back press
   useEffect(() => {
-    if (!awaitingConfirmation && jobStatus !== 'awaiting_payment') return;
-    pollPaymentStatus();
-    const timer = window.setInterval(() => {
-      pollPaymentStatus();
-    }, 1500);
-    return () => window.clearInterval(timer);
-  }, [awaitingConfirmation, jobStatus, pollPaymentStatus]);
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        setIsSubmitting(false);
+      }
+    };
+    window.addEventListener('pageshow', handlePageShow);
+    return () => window.removeEventListener('pageshow', handlePageShow);
+  }, []);
 
   if (!quote) return null;
 
@@ -40,50 +39,28 @@ export function QuoteReceipt() {
   const handlePayAndPrint = async () => {
     soundFx.playClick();
     setPaymentError(null);
-    setAwaitingConfirmation(false);
     setIsSubmitting(true);
 
     try {
       const order = await submitJob();
-      setIsSubmitting(false);
 
-      if (!order) {
-        setPaymentError('Unable to create payment order. Please try again.');
+      if (!order || !order.checkoutUrl) {
+        setIsSubmitting(false);
         return;
       }
 
-      if (order.gateway === 'cashfree' && order.paymentSessionId) {
-        const cfResult = await openCashfreeModal({
-          paymentSessionId: order.paymentSessionId,
-          mode: order.gatewayEnv,
-        });
-
-        if (cfResult.error) {
-          setPaymentError(cfResult.error.message || 'Payment cancelled or declined. Tap below to retry.');
-          return;
-        }
-
-        if (cfResult.paymentDetails) {
-          setAwaitingConfirmation(true);
-          await pollPaymentStatus();
-        }
-        return;
-      }
-
-      // Fallback for non-Cashfree gateways (opens in same tab, redirects back via return_url)
-      if (order.checkoutUrl) {
-        window.location.href = order.checkoutUrl;
-      }
+      // Same-tab handoff to Central NMS Hosted UPI Terminal (returns automatically to Step 4)
+      window.location.assign(order.checkoutUrl);
     } catch (err: any) {
       setIsSubmitting(false);
-      setPaymentError(err?.message || 'Unable to launch payment modal. Please retry.');
+      setPaymentError(err?.message || 'Unable to launch payment terminal. Please retry.');
     }
   };
 
   if (isSubmitting) {
     return (
       <div className="receipt-container" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '360px' }}>
-        <LoadingNet message="Opening Secure Payment Gateway..." />
+        <LoadingNet message="Redirecting to Secure Central UPI Checkout..." />
       </div>
     );
   }
@@ -101,8 +78,8 @@ export function QuoteReceipt() {
             Inspect itemized hardware rates before paying
           </p>
         </div>
-        <Button variant="ghost" onClick={() => goToStep(2)} leftIcon={<ArrowLeft size={16} />} style={{ minHeight: '36px' }}>
-          Modify Parameters
+        <Button variant="ghost" onClick={() => (file ? goToStep(2) : reset())} leftIcon={<ArrowLeft size={16} />} style={{ minHeight: '36px' }}>
+          {file ? 'Modify Parameters' : 'New Upload'}
         </Button>
       </div>
 
@@ -181,13 +158,6 @@ export function QuoteReceipt() {
           <div style={{ marginTop: '16px', padding: '10px 12px', borderRadius: '4px', border: '1px solid var(--status-error)', color: 'var(--status-error)', fontFamily: 'var(--font-mono)', fontSize: '0.75rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
             <AlertTriangle size={16} style={{ flexShrink: 0 }} />
             <span>{paymentError}</span>
-          </div>
-        )}
-
-        {awaitingConfirmation && (
-          <div style={{ marginTop: '16px', padding: '10px 12px', borderRadius: '4px', border: '1px solid var(--accent-primary)', color: 'var(--accent-primary)', fontFamily: 'var(--font-mono)', fontSize: '0.75rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <Clock size={16} style={{ flexShrink: 0, animation: 'pulseLed 1.5s infinite' }} />
-            <span>Payment submitted! Confirming with gateway & dispatching to printer...</span>
           </div>
         )}
 

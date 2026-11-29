@@ -71,6 +71,33 @@ export async function createOrder(req: Request, res: Response) {
   }
 }
 
+export async function retryOrder(req: Request, res: Response) {
+  const jobId = typeof req.body?.jobId === "string" ? req.body.jobId.trim() : "";
+  if (!jobId) {
+    throw new ValidationError("VALIDATION_JOB_ID_REQUIRED", "jobId is required to retry staged payment.");
+  }
+
+  const sessionId =
+    (req as any).session?.id ||
+    req.body?.sessionId ||
+    (req.headers["x-session-id"] as string) ||
+    undefined;
+  const returnOrigin =
+    typeof req.body?.returnOrigin === "string" ? req.body.returnOrigin.trim() : undefined;
+
+  const orderData = await paymentService.retryPaymentOrder({
+    jobId,
+    sessionId,
+    returnOrigin,
+  });
+
+  return res.status(201).json({
+    success: true,
+    message: "Retry payment order staged successfully",
+    ...orderData,
+  });
+}
+
 export async function printFile(req: Request, res: Response) {
   if (!req.file) {
     throw new ValidationError("VALIDATION_FILE_REQUIRED", "No file uploaded.");
